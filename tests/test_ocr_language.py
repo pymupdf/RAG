@@ -87,6 +87,32 @@ def test_language_selects_the_recognition_model(backend):
     assert fake.created[3:] == [KOREAN_PARAMS]
 
 
+@pytest.mark.parametrize(
+    "convert", [pymupdf4llm.to_markdown, pymupdf4llm.to_text, pymupdf4llm.to_json]
+)
+def test_ocr_callback_receives_dpi_and_language(convert):
+    if not pymupdf4llm._use_layout:
+        pytest.skip("OCR requires PyMuPDF Layout")
+
+    calls = []
+
+    def record(page, *, dpi, language, **kwargs):
+        calls.append((dpi, language))
+
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=300, height=120)
+        page.draw_line((20, 40), (200, 70))
+        convert(
+            doc,
+            use_ocr=pymupdf4llm.ocr.OCRMode.FORCE_KEEP_OLD,
+            ocr_function=record,
+            ocr_dpi=240,
+            ocr_language="eng+kor",
+        )
+
+    assert calls == [(240, "eng+kor")]
+
+
 def test_rapidocr_plugin_passes_language(monkeypatch):
     """Only the rapidocr 3.x backend gets the language."""
     from pymupdf4llm.ocr import rapidocr_api
