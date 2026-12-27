@@ -1012,6 +1012,37 @@ def _nested_table_regions(layout_information, container_clip, html_tables_by_box
     return regions
 
 
+def _drop_recovered_placeholders(spans):
+    """Keep the OCR words instead of a duplicate run of replacement characters."""
+    if not any("\ufffd" in s["text"] for s in spans):
+        return spans
+    words = [
+        pymupdf.Rect(s["bbox"])
+        for s in spans
+        if s["font"] == utils.TESSERACT_FONT_NAME and s["text"].replace("\ufffd", "").strip()
+    ]
+    if not words:
+        return spans
+
+    def recovered(span):
+        if span["text"].strip("\ufffd") or span["font"] == utils.TESSERACT_FONT_NAME:
+            return False
+        # get_raw_lines sorts left to right. Count overlapping words only
+        # once, and require coverage of most of the unreadable span.
+        rect = pymupdf.Rect(span["bbox"])
+        right = rect.x0
+        covered = 0
+        for word in words:
+            part = rect & word
+            part.x0 = max(part.x0, right)
+            if not part.is_empty:
+                covered += abs(part)
+                right = part.x1
+        return covered > abs(rect) / 2
+
+    return [span for span in spans if not recovered(span)]
+
+
 def _drop_spans_in_regions(lines, regions, test=None):
     """Remove spans whose bbox centre falls inside an excluded region; drop
     a line only once it has no spans left. Per-span (not per-line) so
@@ -2074,6 +2105,9 @@ def parse_document(
                     header_fontsizes.add(max_fontsize)
                     layoutbox.max_fontsize = max_fontsize
 
+            if needs_ocr and layoutbox.textlines:
+                for line in layoutbox.textlines:
+                    line["spans"] = _drop_recovered_placeholders(line["spans"])
             pagelayout.boxes.append(layoutbox)
         document.pages.append(pagelayout)
     if mydoc != doc:
