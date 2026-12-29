@@ -20,6 +20,20 @@ def test_to_html_is_live_only_public_api():
     signature = inspect.signature(to_html)
     assert list(signature.parameters) == ["pdf", "page_index"]
 
+def test_empty_provider_result_on_a_picture_page(monkeypatch):
+    monkeypatch.setattr(pymupdf, "_layout_enabled", True)
+    monkeypatch.setattr(pymupdf.layout, "page_table_outputs", lambda page: [], raising=False)
+
+    def unexpected_find_tables(*args, **kwargs):
+        raise AssertionError("Empty provider output triggered geometric table detection")
+
+    monkeypatch.setattr(pymupdf.Page, "find_tables", unexpected_find_tables)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((20, 20, 200, 200))
+        page.layout_information = [{"class_name": "picture", "group_bbox": (20, 20, 200, 200)}]
+        assert page_html_tables(page) == []
+
 def test_reading_order_keeps_table_nested_in_picture():
     boxes = [
         (20.0, 20.0, 280.0, 220.0, "picture"),
@@ -50,7 +64,7 @@ def test_reading_order_discards_table_nested_in_text_box():
     assert boxes[0] in ordered
     assert boxes[1] not in ordered
 
-def test_page_html_tables_uses_core_union_find_tables():
+def test_page_html_tables_uses_provider_or_core_union():
     if not FIND_TABLES_HAS_LAYOUT:
         print("Skipping test_page_html_tables_uses_core_union_find_tables: Page.find_tables is too old")
         return
@@ -72,6 +86,9 @@ def test_page_html_tables_uses_core_union_find_tables():
         pymupdf.Page.find_tables = original_find_tables
 
     assert len(tables) == 2
+    if getattr(pymupdf.layout, "page_table_outputs", None) is not None:
+        assert calls == []
+        return
     # find_tables(union=True, refine=True) is called exactly once at the Page
     # level; the line-based candidate pass runs via the module-level find_tables
     # (not a Page.find_tables call), so it is not counted here.
@@ -383,10 +400,18 @@ def test_force_text_does_not_duplicate_table_text_in_picture_box():
     # find_reading_order directly. get_layout_locked is stubbed so this does
     # not depend on the real GNN classifying a synthetic page as "picture".
     picture_bbox = [10.0, 40.0, 360.0, 260.0]
+    # Supply the nested table explicitly so this text-deduplication test
+    # exercises a recognized table inside a picture.
+    cell_text = [["CELLZERO", "CELLONE"], ["CELLTWO", "CELLTHREE"]]
+    rows = ["<tr>" + "".join(f"<td>{text}</td>" for text in row) + "</tr>" for row in cell_text]
+    table_output = (table_rect, "<table>" + "".join(rows) + "</table>", 2, 2,
+                    [[list(cell) for cell in row] for row in cells], cell_text)
 
     def fake_get_layout_locked(page, **kwargs):
         page.layout_information = [
-            {"class_name": "picture", "group_bbox": picture_bbox, "table_grid": None}
+            {"class_name": "picture", "group_bbox": picture_bbox, "table_grid": None},
+            {"class_name": "table", "group_bbox": list(table_rect),
+             "table_grid": None, "table_output": table_output},
         ]
 
     original_get_layout_locked = document_layout.get_layout_locked

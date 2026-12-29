@@ -20,7 +20,7 @@ def test_137():
     with pymupdf.open(path) as document:
         md = pymupdf4llm.to_markdown(document, embed_images=True)
     path_md = f'{path}.out_nolayout.md'
-    with open(path_md, 'w') as f:
+    with open(path_md, 'w', encoding='utf8') as f:
         f.write(md)
     
     # We attempt to use Devuan's `python3-markdown` package if avaialble, to
@@ -51,9 +51,9 @@ def test_to_markdown_link_malicious():
             md = pymupdf4llm.to_markdown(document, embed_images=True)
         print('md is:')
         print(textwrap.indent(md, '    '), flush=1)
-        with open(path_md_actual, 'w') as f:
+        with open(path_md_actual, 'w', encoding='utf8') as f:
             f.write(md)
-        with open(path_md_expected) as f:
+        with open(path_md_expected, encoding='utf8') as f:
             md_expected = f.read()
         assert md == md_expected
     finally:

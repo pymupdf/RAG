@@ -15,15 +15,9 @@ def _ocr_tesseract_available():
     return bool(tesseract)
 
 
-def _ocr_rapidocr_onnxruntime_available():
-    try:
-        import rapidocr_onnxruntime
-    except Exception:
-        rapidocr_onnxruntime = None
-    return bool(rapidocr_onnxruntime)
-
-
 def test_ocr_1():
+    from pymupdf4llm.helpers.document_layout import select_ocr_function
+
     if pymupdf.mupdf_version_tuple < (1, 28):
         print(f'test_ocr_1(): not running because {pymupdf.mupdf_version=} < 1.28.')
         return
@@ -32,8 +26,12 @@ def test_ocr_1():
     md = pymupdf4llm.to_markdown(path)
     with open(f'{g_root}/tests/out_test_ocr_1.md', 'w', encoding='utf-8') as f:
         f.write(md)
-    if _ocr_tesseract_available() or _ocr_rapidocr_onnxruntime_available():
+    reader = select_ocr_function()
+    if reader is not None:
+        assert md.strip()
         assert REPLACEMENT_UNICODE not in md
+        if pymupdf._layout_enabled and reader is getattr(pymupdf.layout, "ocr_page", None):
+            assert "brute" in md.lower()
     else:
         assert REPLACEMENT_UNICODE in md
 

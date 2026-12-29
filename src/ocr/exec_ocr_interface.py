@@ -272,7 +272,9 @@ def exec_ocr_full(page, full_ocr, dpi=150, language=None, keep_ocr_text=False):
     # insert the font into the page if not already present
     page.insert_font(fontname=FONTNAME, fontbuffer=FONT.buffer)
 
-    # Insert recognized text
+    # Each line still has its own text matrix and graphics state. Commit once
+    # so wrapping the existing page contents does not rescan every prior line.
+    shape = page.new_shape()
     for box, text, conf in result:
         rect = (
             pymupdf.Rect(
@@ -291,10 +293,11 @@ def exec_ocr_full(page, full_ocr, dpi=150, language=None, keep_ocr_text=False):
         # Text width scaling matrix ensures text width = box width
         mat = adjust_width(text, fontsize, rect)
 
-        page.insert_text(
+        shape.insert_text(
             rect.bl + (0, -0.2 * fontsize),
             text,
             fontsize=fontsize,
             fontname=FONTNAME,
             morph=(rect.bl, mat),
         )
+    shape.commit()

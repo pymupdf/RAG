@@ -718,8 +718,6 @@ def convert_batch(
     """
     Convert a batch of documents using the selected strategy.
     """
-    if pymupdf4llm._use_layout:
-        import onnxruntime  # pylint: disable=unused-import
     if not isinstance(inputs, (list, tuple)):
         raise TypeError("inputs must be a list or tuple")
 

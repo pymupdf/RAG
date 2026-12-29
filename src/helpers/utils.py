@@ -1001,25 +1001,6 @@ def extract_cells(table_blocks, cell, markdown=False, ocrpage=False):
 
 
 def table_to_markdown(cells):
-    output = ""
-
-    header = "|" + "|".join(cells[0]) + "|\n"
-    output += header
-    # insert GitHub header line separator
-    output += "|" + "|".join("---" for i in range(len(cells[0]))) + "|\n"
-
-    # skip first row in details if header is part of the table
-    j = 1  # if self.header.external else 1
-
-    # iterate over detail rows
-    for row in cells[j:]:
-        line = "|"
-        for i, cell in enumerate(row):
-            # replace None cells with empty string
-            # use HTML line break tag
-            if cell is None:
-                cell = ""
-            line += cell + "|"
-        line += "\n"
-        output += line
-    return output + "\n"
+    """Serialize a legacy grid of already formatted cell values."""
+    rows = [cells[0], ["---"] * len(cells[0]), *cells[1:]]
+    return "".join("|" + "|".join(v or "" for v in row) + "|\n" for row in rows) + "\n"

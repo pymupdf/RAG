@@ -17,13 +17,12 @@ from pymupdf import mupdf
 from pymupdf4llm.helpers import utils
 from pymupdf4llm.helpers.get_text_lines import get_raw_lines
 from pymupdf4llm.ocr import OCRMode
+from pymupdf4llm.ocr.analyze_page import selective_ocr_info
 
 try:
     from tqdm import tqdm as ProgressBar
 except ImportError:
     from pymupdf4llm.helpers.progress import ProgressBar
-
-from dataclasses import dataclass
 
 # "import" marina's converter to PDF
 RUNNING_WITH_MARINA = hasattr(pymupdf, "pro") and hasattr(pymupdf.pro, "office_to_pdf")
@@ -100,44 +99,46 @@ def _table_text_blocks(textpage, ignore_hidden):
 
 
 def get_table_details(tab_dict, table_blocks):
-    """Create a TableDetails object.
+    """Project the provider's cells directly, or read an older layout grid."""
+    bbox = tab_dict["group_bbox"]
+    if tab_dict.get("table_output") is None:
+        return _legacy_table_details(bbox, tab_dict["table_grid"], table_blocks)
 
-    The table dictionary is as returned by the Layout module with option
-    "return_raw=True".
-    """
-    tab_det = TableDetails()
-    tab_det.bbox = tab_dict["group_bbox"]  # bounding box
-    x0, y0, x1, y1 = tab_det.bbox
-    grid = tab_dict.get("table_grid")  # Layout's GridPrediction object
-    cells = []  # cell bounding boxes
-    extract = []  # cell text content
-    md_cells = []  # cell markdown content
-    h_lines = [y0] + [h + y0 for h in grid.h_lines] + [y1]
-    v_lines = [x0] + [v + x0 for v in grid.v_lines] + [x1]
-    tab_det.row_count = len(h_lines) - 1
-    tab_det.col_count = len(v_lines) - 1
-    for i in range(tab_det.row_count):
-        row = []
-        text_row = []
-        md_row = []
-        for j in range(tab_det.col_count):
-            cell_bbox = (v_lines[j], h_lines[i], v_lines[j + 1], h_lines[i + 1])
-            row.append(cell_bbox)
-            text = utils.extract_cells(
-                table_blocks, cell_bbox, markdown=False, ocrpage=False
-            )
-            text_row.append(text)
-            md_text = utils.extract_cells(
-                table_blocks, cell_bbox, markdown=True, ocrpage=False
-            )
-            md_row.append(md_text)
-        cells.append(row)
-        extract.append(text_row)
-        md_cells.append(md_row)
-    tab_det.cells = cells
-    tab_det.extract = extract
-    tab_det.markdown = utils.table_to_markdown(md_cells)
-    return tab_det
+    output = tab_dict["table_output"]
+    if hasattr(output, "to_markdown") and hasattr(output, "cell_boxes"):
+        # Read anchors directly. Materializing the legacy tuple would render
+        # HTML even when the caller requested only a pipe table.
+        return TableDetails(bbox, output.row_count, output.col_count,
+                            output.cell_boxes(), output.extract(), output.to_markdown())
+    _, _, rows, cols, boxes, texts = output
+    render = getattr(getattr(pymupdf, "table", None), "_layout_table_markdown", None)
+    if render is not None:
+        markdown = render(texts, tab_dict.get("table_cells") or ())
+    else:
+        # Older cores have no renderer for model cell metadata.
+        markdown = utils.table_to_markdown([
+            [(v or "").replace("|", r"\|").replace("\n", "<br>") for v in row]
+            for row in texts
+        ])
+    return TableDetails(bbox, rows, cols, boxes, texts, markdown)
+
+
+def _legacy_table_details(bbox, grid, blocks):
+    """Compatibility for GridPrediction providers without recognized cells."""
+    x0, y0, x1, y1 = bbox
+    xs = [x0, *(x0 + x for x in grid.v_lines), x1]
+    ys = [y0, *(y0 + y for y in grid.h_lines), y1]
+    boxes = [
+        [(left, top, right, bottom) for left, right in zip(xs, xs[1:])]
+        for top, bottom in zip(ys, ys[1:])
+    ]
+
+    def read(markdown):
+        return [[utils.extract_cells(blocks, box, markdown=markdown, ocrpage=False)
+                 for box in row] for row in boxes]
+
+    return TableDetails(bbox, len(ys) - 1, len(xs) - 1, boxes, read(False),
+                        utils.table_to_markdown(read(True)))
 
 
 def wrap_table_for_tabulate(table, max_width=100, min_col_width=10):
@@ -172,6 +173,38 @@ def wrap_table_for_tabulate(table, max_width=100, min_col_width=10):
     return wrapped_table
 
 
+_TEXT_BOX_CLASSES = frozenset({
+    "text", "title", "list-item", "page-header", "page-footer",
+    "section-header", "footnote", "caption",
+})
+
+
+def _chunk_bbox(box, refine):
+    """Trim vertical font padding only when exporting a ViGraph text box."""
+    y0, y1 = box.y0, box.y1
+    if refine and box.boxclass in _TEXT_BOX_CLASSES and box.textlines:
+        # These lines already use TEXT_ACCURATE_BBOXES. Leave the original
+        # layout and its clips intact for subsequent renders of this document.
+        top, bottom = math.inf, -math.inf
+        for line in box.textlines:
+            rect = line.get("bbox")
+            if rect is None or len(rect) != 4:
+                break
+            left, start, right, end = rect
+            if not (
+                -math.inf < left < right < math.inf
+                and -math.inf < start < end < math.inf
+                and left < box.x1 and box.x0 < right
+                and start < y1 and y0 < end
+            ):
+                break
+            top = min(top, start)
+            bottom = max(bottom, end)
+        else:
+            y0, y1 = max(y0, top), min(y1, bottom)
+    return tuple(pymupdf.IRect(box.x0, y0, box.x1, y1))
+
+
 def make_page_chunk(doc, page, text, string_lengths) -> Dict:
     """Create a page chunk dictionary for output.
 
@@ -194,6 +227,7 @@ def make_page_chunk(doc, page, text, string_lengths) -> Dict:
 
     chunk["toc_items"] = page_tocs
     page_boxes = []
+    vigraph = hasattr(getattr(pymupdf, "layout", None), "get_runtime")
     for i in range(len(page.boxes)):
         b = page.boxes[i]
         start = string_lengths[i - 1] if i > 0 else 0
@@ -202,7 +236,7 @@ def make_page_chunk(doc, page, text, string_lengths) -> Dict:
             {
                 "index": i,
                 "class": b.boxclass,
-                "bbox": tuple(pymupdf.IRect(b.x0, b.y0, b.x1, b.y1)),
+                "bbox": _chunk_bbox(b, vigraph and stop > start),
                 "pos": (start, stop),
             }
         )
@@ -1228,6 +1262,37 @@ class PageLayout:
     links: Optional[List[Dict]] = None
 
 
+def _repeated_footer_ids(pages):
+    """Find a missed footer between two identical, classified footers."""
+    if len(pages) < 3 or not hasattr(getattr(pymupdf, "layout", None), "page_table_data"):
+        return set()
+
+    # Page-local predictions can disagree on one copy of a running footer.
+    # Only suppress an exact match on the same page size in the bottom margin.
+    confirmed = {}
+    candidates = []
+    for page in pages:
+        for box in page.boxes:
+            if box.boxclass not in ("page-footer", "text") or box.y0 < page.height * 0.95:
+                continue
+            text = tuple(
+                "".join(s["text"] for s in line["spans"])
+                for line in box.textlines or ()
+            )
+            if not any(line.strip() for line in text):
+                continue
+            key = (page.width, page.height, box.x0, box.y0, box.x1, box.y1, text)
+            if box.boxclass == "page-footer":
+                lo, hi = confirmed.get(key, (page.page_number, page.page_number))
+                confirmed[key] = min(lo, page.page_number), max(hi, page.page_number)
+            else:
+                candidates.append((key, page.page_number, id(box)))
+    return {
+        box_id for key, number, box_id in candidates
+        if key in confirmed and confirmed[key][0] < number < confirmed[key][1]
+    }
+
+
 @dataclass
 class ParsedDocument:
     filename: Optional[str] = None  # source file name
@@ -1256,6 +1321,7 @@ class ParsedDocument:
         """
         Serialize ParsedDocument to markdown text.
         """
+        missed_footers = _repeated_footer_ids(self.pages) if footer is False else set()
         if page_chunks:
             document_output = []
         else:
@@ -1280,7 +1346,7 @@ class ParsedDocument:
                 if btype == "page-header" and header is False:
                     string_lengths.append(len(md_string))
                     continue
-                if btype == "page-footer" and footer is False:
+                if footer is False and (btype == "page-footer" or id(box) in missed_footers):
                     string_lengths.append(len(md_string))
                     continue
 
@@ -1412,6 +1478,7 @@ class ParsedDocument:
         """
         Serialize ParsedDocument to plain text. Optionally omit page headers or footers.
         """
+        missed_footers = _repeated_footer_ids(self.pages) if footer is False else set()
         if table_format not in tabulate.tabulate_formats:
             print(
                 f"Invalid table format '{table_format}', using 'grid'.",
@@ -1439,7 +1506,7 @@ class ParsedDocument:
                 if btype == "page-header" and header is False:
                     string_lengths.append(len(text_string))
                     continue
-                if btype == "page-footer" and footer is False:
+                if footer is False and (btype == "page-footer" or id(box) in missed_footers):
                     string_lengths.append(len(text_string))
                     continue
                 if btype in ("picture", "formula"):
@@ -1494,10 +1561,14 @@ class ParsedDocument:
 
 
 def select_ocr_function():
-    """Check availability of OCR tools and language data.
+    """Prefer the Layout reader, then check for external OCR plugins."""
+    if pymupdf._layout_enabled:
+        default = getattr(pymupdf.layout, "default_ocr", None)
+        if default is not None:
+            reader = default()
+            if reader is not None:
+                return reader
 
-    Return the best OCR function available or None.
-    """
     from pymupdf4llm.ocr.detect_rapidocr import detect_rapidocr_backend
 
     tessdata = None
@@ -1509,20 +1580,12 @@ def select_ocr_function():
         tessdata = None
 
     rapidocr_backend = detect_rapidocr_backend()
-    # We no longer treat RapidOCR differently from RapidOCR ONNX Runtime
-    # if rapidocr_backend and rapidocr_backend != "rapidocr_onnxruntime":
-    #     # the new RapidOCR backend is available, so use this as default
-    #     from pymupdf4llm.ocr import rapidocr_api
-
-    #     print("Using RapidOCR for OCR processing.", file=INFO_MESSAGES)
-    #     return rapidocr_api.exec_ocr
-
     if rapidocr_backend is not None:
         rapidocr_available = True
         paddleocr_available = True  # for now: we have no own paddleocr yet
     else:  # no RapidOCR backend detected: print a warning
         print(
-            "Warning: RapidOCR is missing. Install for much improved OCR results.",
+            "The optional RapidOCR plugin is unavailable.",
             file=INFO_MESSAGES,
         )
 
@@ -1574,38 +1637,37 @@ def update_header_tags(pages, header_fontsizes):
                     box.header_level = 6
 
 
-def make_ocr_decision(page, use_ocr):
+def make_ocr_decision(page, use_ocr, layout_options=None, *, check_graphics=True):
     """Decide whether to OCR a page.
 
-    Returns a tuple (needs_ocr, ocr_spans) where needs_ocr is a boolean
-    indicating whether OCR is needed, and ocr_spans is the number of
-    existing OCR spans on the page (if any).
+    Return (needs_ocr, existing_ocr_span_count, only_text).
+    In selective mode only_text can be None when check_graphics is false.
     """
     # OCR not desired at all
     if use_ocr == OCRMode.NEVER:
         return False, 0, False
 
-    page_analysis = utils.analyze_page(page, replace_ocr=False)
+    prepare = None
+    if use_ocr in (OCRMode.SELECT_KEEP_OLD, OCRMode.SELECT_DROP_OLD) and pymupdf._layout_enabled:
+        prepare = getattr(pymupdf.layout, "prepare_ocr", None)
+    if prepare is not None:
+        ocr_spans, only_text, needs_ocr = selective_ocr_info(page, check_graphics=check_graphics)
+    else:
+        forced = use_ocr in (OCRMode.FORCE_DROP_OLD, OCRMode.FORCE_KEEP_OLD)
+        info = utils.analyze_page(page, classify=not forced)
+        only_text = not (info["img_area"] or info["vec_norects"])
+        ocr_spans = info["ocr_spans"]
+        needs_ocr = (not only_text or info["bad_text"]) if forced else info["needs_ocr"]
 
-    only_text = (
-        page_analysis.get("img_area", 0) == 0
-        and page_analysis.get("vec_norects", 0) == 0
-    )
-    needs_ocr = page_analysis.get("needs_ocr", False)
-
-    # if > 0 then all text is from previous OCR
-    ocr_spans = page_analysis.get("ocr_spans", 0)
     if ocr_spans:
-        if use_ocr in (OCRMode.FORCE_KEEP_OLD, OCRMode.SELECT_KEEP_OLD):
-            # return False if old OCR should be kept
-            return False, ocr_spans, only_text
-        # return True if old OCR should be dropped and new OCR done
-        return True, ocr_spans, only_text
+        replace = use_ocr in (OCRMode.SELECT_DROP_OLD, OCRMode.FORCE_DROP_OLD)
+        return replace, ocr_spans, only_text
 
-    if use_ocr in (OCRMode.FORCE_DROP_OLD, OCRMode.FORCE_KEEP_OLD) and not only_text:
-        # return True if old OCR should be dropped and new OCR done
-        return True, ocr_spans, only_text
-
+    if prepare is not None and not needs_ocr:
+        mode = (layout_options or {}).get("invisible_text")
+        needs_ocr, prepared = prepare(page) if mode is None else prepare(page, invisible_text=mode)
+        if layout_options is not None and prepared is not None:
+            layout_options["prepared_layout"] = prepared
     return needs_ocr, ocr_spans, only_text
 
 
@@ -1631,9 +1693,9 @@ def parse_document(
     use_chart=False,
     chart_engine=None,
 ) -> ParsedDocument:
-    layout_kwargs = {"return_raw": True}
+    layout_defaults = {"return_raw": True}
     if edge_threshold is not None:
-        layout_kwargs["edge_threshold"] = edge_threshold
+        layout_defaults["edge_threshold"] = edge_threshold
     if invisible_text is not None:
         # Omitted options must still work with older Layout providers.
         try:
@@ -1643,7 +1705,7 @@ def parse_document(
                 "invisible_text requires a Layout build with InvisibleText support"
             ) from exc
 
-        layout_kwargs["invisible_text"] = InvisibleText(invisible_text)
+        layout_defaults["invisible_text"] = InvisibleText(invisible_text)
     original_path = None
     if isinstance(doc, pymupdf.Document):
         mydoc = doc
@@ -1776,20 +1838,32 @@ def parse_document(
         print(f"Parsing {len(page_filter)} pages of '{document.filename}'...")
         page_filter = ProgressBar(page_filter)
 
+    report_fixed_language = (
+        ocr_language not in (None, "", "eng")
+        and callable(ocr_function)
+        and ocr_function is getattr(getattr(pymupdf, "layout", None), "ocr_page", None)
+    )
     for pno in page_filter:
         page = mydoc.load_page(pno)
         page.remove_rotation()
-        page_full_ocred = False
-        PAGE_ANALYSIS = {}
-        OCR_SPANS = 0
-        ONLY_TEXT = False
-        needs_ocr, OCR_SPANS, ONLY_TEXT = make_ocr_decision(page, document.use_ocr)
+        layout_kwargs = layout_defaults.copy()
+        needs_ocr, ocr_spans, _ = make_ocr_decision(
+            page, document.use_ocr, layout_kwargs, check_graphics=False
+        )
 
         chart_source = page  # chart images are rendered from this
         if chart_engine is not None and needs_ocr:
             chart_source = _page_before_ocr(page)  # None: no charts on this page
 
         if needs_ocr:
+            if report_fixed_language:
+                print(
+                    "The built-in OCR reader uses a fixed dictionary. "
+                    "To select a language with ocr_language, pass a language-aware "
+                    "ocr_function.",
+                    file=INFO_MESSAGES,
+                )
+                report_fixed_language = False
             # execute OCR for the page replacing any previous OCR spans
             ocr_function(
                 page,
@@ -1807,21 +1881,24 @@ def parse_document(
             blocks = _visible_blocks(blocks, hidden_boxes)
 
         # Execute the Layout module AFTER any OCR.
+        if (not render_html_tables and pymupdf._layout_enabled
+                and getattr(pymupdf.layout, "supports_cell_styles", False)):
+            # Reuse this page's styled spans for Markdown cells. HTML keeps
+            # the model's native table formatting.
+            layout_kwargs["table_style_blocks"] = blocks
         get_layout_locked(page, **layout_kwargs)
+        layout_kwargs.clear()  # release the prepared page image and stage-one tensors
 
-        # Optionally render tables as HTML, reusing this raw GNN layout
-        # (get_layout is guarded to reuse it, so no second GNN pass).
-        # Save/restore layout_information so table_html's internal normalization
-        # does not disturb the layout path below.
+        # Preserve raw groups if a fallback HTML engine normalizes the layout.
         page_html_tables_list = None
         table_blocks = None
-        _render_html_tables = bool(render_html_tables)
-        if _render_html_tables:
+        if render_html_tables:
             _saved_raw_layout = page.layout_information
             try:
                 from pymupdf4llm.helpers.table_html import page_html_tables
 
-                if hidden_boxes:
+                if hidden_boxes and not hasattr(pymupdf.layout, "page_table_outputs"):
+                    # Only legacy grids read the original PDF again.
                     table_blocks = _table_text_blocks(textpage, ignore_hidden=True)
                     page_html_tables_list = list(
                         page_html_tables(
@@ -1856,7 +1933,7 @@ def parse_document(
             if gbbox[2] - gbbox[0] <= 2 or gbbox[3] - gbbox[1] <= 2:
                 # skip tiny boxes
                 continue
-            if b["class_name"] == "table" and not b["table_grid"]:
+            if b["class_name"] == "table" and not (b.get("table_output") or b.get("table_grid")):
                 # table without a grid: skip it
                 continue
             bbox = tuple(gbbox + [b["class_name"]])
@@ -1868,23 +1945,18 @@ def parse_document(
                 key = tuple(pymupdf.IRect(b["group_bbox"]))
                 table_infos[key] = b
 
-        if _render_html_tables and page_html_tables_list:
+        fulltext = [b for b in blocks if b["type"] == 0]
+        if page_html_tables_list:
             new_layout_info, html_tables_by_box, textlines_by_box = (
                 normalize_layout_boxes(
                     new_layout_info,
                     page_html_tables_list,
-                    fulltext=[b for b in blocks if b["type"] == 0],
+                    fulltext=fulltext,
                 )
             )
 
         page.layout_information = new_layout_info
-        # Determine if any tables are present after HTML-table normalization.
-        # Synthetic find_tables proposals are first-class table boxes on the
-        # opt-in path, so this must be based on the normalized boxes.
-        tables_exist = any(
-            len(b) >= 5 and b[4] == "table" for b in page.layout_information
-        )
-        if not OCR_SPANS:  # some cleaning if no old OCR spans
+        if not ocr_spans:  # some cleaning if no old OCR spans
             utils.clean_pictures(page, blocks)
             utils.add_image_orphans(page, blocks)
 
@@ -1907,9 +1979,6 @@ def parse_document(
                 )
             except Exception as exc:
                 _chart_warning("detection", page.number, exc)
-        fulltext = [b for b in blocks if b["type"] == 0]
-        if tables_exist and table_blocks is None:
-            table_blocks = _table_text_blocks(textpage, ignore_hidden=bool(hidden_boxes))
 
         words = []  # not yet activated
         links = [l for l in page.get_links() if l["kind"] == pymupdf.LINK_URI]
@@ -1918,7 +1987,6 @@ def parse_document(
             width=page.rect.width,
             height=page.rect.height,
             boxes=[],
-            full_ocred=page_full_ocred,
             fulltext=fulltext,
             words=words,
             links=links,
@@ -1982,19 +2050,11 @@ def parse_document(
                         chart_engine = None
 
             elif layoutbox.boxclass == "table":
-                search_key = (layoutbox.x0, layoutbox.y0, layoutbox.x1, layoutbox.y1)
-                html_tables = html_tables_by_box.get(tuple(pymupdf.IRect(clip)), [])
-
+                key = tuple(pymupdf.IRect(clip))
+                html_tables = html_tables_by_box.get(key)
                 if html_tables:
-                    # Opt-in HTML mode: this box's table(s) were detected and
-                    # rendered by table_html. Its reconstructed grid -- not the
-                    # layout GNN grid or a best-fit rematch -- is the source of
-                    # truth, so row_count/col_count/cells/extract describe the
-                    # SAME grid the html shows: `cells` the post-span cell bbox
-                    # matrix and `extract` the parallel plain-text matrix (both
-                    # None for span-covered slots). `markdown` stays None --
-                    # `html` is authoritative in this mode (to_markdown emits
-                    # box.table["html"] directly).
+                    # Several nested tables can share one reading-order box.
+                    # Only a single table has an unambiguous grid for JSON.
                     single = html_tables[0] if len(html_tables) == 1 else None
                     layoutbox.table = {
                         "bbox": [
@@ -2012,41 +2072,18 @@ def parse_document(
                         "html": "\n\n".join(item["html"] for item in html_tables),
                     }
                 else:
-                    # Non-HTML path (to_text, or a layout table box table_html did
-                    # not render): keep the layout-grid extraction that feeds
-                    # markdown/text. Because of intermediate processing the bbox
-                    # might not match the original exactly, so take the best fit.
-                    tab_details = None
-                    if table_infos and table_blocks is not None:
-                        key = max(
-                            table_infos.keys(), key=lambda k: utils.iou(k, search_key)
-                        )
-                        tab_dict = table_infos.get(key)
-                        tab_details = get_table_details(tab_dict, table_blocks)
-
-                    if tab_details is not None:
-                        layoutbox.table = {
-                            "bbox": list(tab_details.bbox),
-                            "row_count": tab_details.row_count,
-                            "col_count": tab_details.col_count,
-                            "cells": tab_details.cells,
-                            "extract": tab_details.extract,
-                            "markdown": tab_details.markdown,
-                        }
+                    # Reading order can move a table. Only rematch moved boxes.
+                    tab_dict = table_infos.get(key)
+                    if tab_dict is None and table_infos:
+                        rect = tuple(clip)
+                        tab_dict = table_infos[max(table_infos, key=lambda k: utils.iou(k, rect))]
+                    if tab_dict is not None:
+                        if tab_dict.get("table_output") is None and table_blocks is None:
+                            table_blocks = _table_text_blocks(textpage, ignore_hidden=bool(hidden_boxes))
+                        details = get_table_details(tab_dict, table_blocks)
+                        layoutbox.table = dict(vars(details), bbox=list(details.bbox))
                     else:
-                        layoutbox.table = {
-                            "bbox": [
-                                layoutbox.x0,
-                                layoutbox.y0,
-                                layoutbox.x1,
-                                layoutbox.y1,
-                            ],
-                            "row_count": None,
-                            "col_count": None,
-                            "cells": None,
-                            "extract": None,
-                            "markdown": "",
-                        }
+                        layoutbox.table = vars(TableDetails(bbox=list(clip), markdown=""))
 
             else:
                 # Handle text-like box classes:
