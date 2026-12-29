@@ -421,8 +421,9 @@ class SentenceBuilder:
         threshold = max(2, len(doc.pages) * 0.5)
         repeated = set()
 
-        for _key, locations in hf_texts.items():
-            if len(locations) >= threshold:
+        for locations in hf_texts.values():
+            pages = {page_no for page_no, _ in locations}
+            if len(pages) >= threshold:
                 repeated.update(locations)
 
         return repeated
