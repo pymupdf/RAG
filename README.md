@@ -14,6 +14,12 @@ Use `use_ocr=False` to disable it or pass a custom `ocr_function`.
 Automatic and forced layout OCR and batch conversion work without
 ONNX Runtime or OpenCV on the native build.
 
+To review the 2.4 changes, check out the matching PyMuPDF, pymupdf_layout
+and pymupdf4llm PRs in sibling directories. Follow `REVIEW.md` in
+pymupdf_layout and run `python -m wheel_tools.review` there with CPython
+3.11. This tests the installed 4LLM code, including Markdown and HTML
+tables, scanned pages, custom OCR and batch conversion.
+
 For the original ONNX classifier in `pymupdf4llm.helpers.utils.analyze_page`,
 run `python -m pip install "pymupdf[ort]"` or `python -m pip install "pymupdf4llm[ort]"`.
 The model is bundled. Its runtime loads only when classification is needed.
