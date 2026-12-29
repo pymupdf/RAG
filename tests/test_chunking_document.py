@@ -429,6 +429,25 @@ def _nows(text):
     return "".join(text.split())
 
 
+@pytest.mark.parametrize("boxclass", ["page-header", "page-footer"])
+def test_auto_header_footer_counts_distinct_pages(boxclass):
+    """Two columns on one page do not make a running header or footer."""
+    def box(text, x=0):
+        return _LayoutBox(boxclass=boxclass, x0=x, x1=x + 200,
+                          textlines=_textlines(text, x0=x, x1=x + 200))
+
+    doc = _ParsedDoc(page_count=3, pages=[
+        _PageLayout(page_number=1, boxes=[box("Q1 Results"), box("Q1 Results", 310)]),
+        _PageLayout(page_number=2, boxes=[box("Appendix")]),
+        _PageLayout(page_number=3, boxes=[box("Appendix")]),
+    ])
+
+    cd = chunking.to_chunks(doc, header_footer_mode="auto")
+    assert cd.text.count("Q1 Results") == 2
+    assert "Appendix" not in cd.text
+    assert cd.diagnostics["header_footer_excluded"] == 2
+
+
 # ── 1.2  sentence splitting must not drop characters ────────────────
 
 _QUOTE_CASES = [
