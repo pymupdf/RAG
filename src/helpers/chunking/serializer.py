@@ -310,7 +310,7 @@ def _merge_unchunked_tables(tables, unchunked, chunks) -> list:
 
 
 def _nearest_caption(sents, idx, target_type):
-    """Nearest caption unit to sents[idx] targeting *target_type* (or untyped)."""
+    """Nearest compatible caption, preferring the same page on a distance tie."""
     best = None
     best_dist = None
     for j, s in enumerate(sents):
@@ -318,7 +318,7 @@ def _nearest_caption(sents, idx, target_type):
             continue
         if s.caption_target_type not in (None, target_type):
             continue
-        dist = abs(j - idx)
+        dist = (abs(j - idx), s.page_no != sents[idx].page_no)
         if best_dist is None or dist < best_dist:
             best, best_dist = s, dist
     return best
