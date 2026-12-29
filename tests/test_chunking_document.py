@@ -584,6 +584,26 @@ def test_degenerate_table_stays_addressable_and_reported():
 
 # ── §3  provenance: figures across chunks, lists across pages ───────
 
+@pytest.mark.parametrize("kind, label", [("picture", "Figure"), ("table", "Table")])
+def test_caption_on_own_page_wins_in_merged_chunk(kind, label):
+    pages = []
+    for page in (1, 2):
+        box = _LayoutBox(boxclass=kind, y0=100.0, y1=200.0)
+        if kind == "table":
+            box.table = {"markdown": "|a|b|\n|---|---|\n|1|2|"}
+        caption = _LayoutBox(boxclass="caption", y0=210.0, y1=230.0,
+                             textlines=_textlines(f"{label} {page}: Results", y0=210.0))
+        pages.append(_PageLayout(page_number=page, boxes=[box, caption]))
+
+    cd = chunking.to_chunks(_ParsedDoc(page_count=2, pages=pages))
+    assert len(cd) == 1
+    items = cd.figures if kind == "picture" else cd.tables
+    assert [item.caption_element_id for item in items] == ["p1.b1", "p2.b1"]
+    assert [item.caption for item in items] == [
+        cd.get("p1.b1").text, cd.get("p2.b1").text,
+    ]
+
+
 def test_figure_split_across_chunks_links_every_chunk():
     """Every chunk holding part of a figure's text carries its id."""
     body = " ".join(f"{word} " * 12 for word in ("Alpha.", "Bravo.", "Charlie."))
