@@ -1838,9 +1838,8 @@ def parse_document(
         print(f"Parsing {len(page_filter)} pages of '{document.filename}'...")
         page_filter = ProgressBar(page_filter)
 
-    report_fixed_language = (
-        ocr_language not in (None, "", "eng")
-        and callable(ocr_function)
+    report_builtin_ocr = (
+        callable(ocr_function)
         and ocr_function is getattr(getattr(pymupdf, "layout", None), "ocr_page", None)
     )
     for pno in page_filter:
@@ -1856,14 +1855,16 @@ def parse_document(
             chart_source = _page_before_ocr(page)  # None: no charts on this page
 
         if needs_ocr:
-            if report_fixed_language:
-                print(
-                    "The built-in OCR reader uses a fixed dictionary. "
-                    "To select a language with ocr_language, pass a language-aware "
-                    "ocr_function.",
-                    file=INFO_MESSAGES,
-                )
-                report_fixed_language = False
+            if report_builtin_ocr:
+                print("Using built-in OCR engine (MuOCR).", file=INFO_MESSAGES)
+                if ocr_language not in (None, "", "eng"):
+                    print(
+                        "The built-in OCR reader uses a fixed dictionary. "
+                        "To select a language with ocr_language, pass a language-aware "
+                        "ocr_function.",
+                        file=INFO_MESSAGES,
+                    )
+                report_builtin_ocr = False
             # execute OCR for the page replacing any previous OCR spans
             ocr_function(
                 page,

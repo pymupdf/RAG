@@ -26,7 +26,7 @@ def test_bundled_reader_precedes_external_discovery(monkeypatch):
         ("kor", "text_only", 0),
     ],
 )
-def test_ocr_language_notice(monkeypatch, language, reader, notices):
+def test_ocr_notices(monkeypatch, language, reader, notices):
     messages, calls = [], []
 
     def builtin(page, **kwargs):
@@ -55,7 +55,9 @@ def test_ocr_language_notice(monkeypatch, language, reader, notices):
         )
     expected = [] if reader in ("disabled", "text_only") else [(reader, language)] * 2
     assert calls == expected
-    assert "\n".join(messages).count("fixed dictionary") == notices
+    output = "\n".join(messages)
+    assert output.count("Using built-in OCR engine (MuOCR).") == int(reader == "builtin")
+    assert output.count("fixed dictionary") == notices
 
 
 def test_explicit_and_disabled_ocr_bypass_discovery(monkeypatch):
