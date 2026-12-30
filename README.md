@@ -7,7 +7,7 @@ pymupdf4llm-1.x.]
 
 To install pymupdf please do `pip install pymupdf`.
 
-Installing full PyMuPDF 2.4 automatically installs MuRuntime and MuOCR.
+Installing full PyMuPDF 2.4 automatically installs MuInfer and MuOCR.
 With Layout enabled, ViGraph identifies pages that need OCR and
 `pymupdf4llm.to_markdown("scan.pdf")` uses MuOCR to read them.
 Use `use_ocr=False` to disable it or pass a custom `ocr_function`.
