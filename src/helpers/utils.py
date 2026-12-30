@@ -919,9 +919,28 @@ def extract_cells(table_blocks, cell, markdown=False, ocrpage=False):
                     # compose span text from chars
                     # only include chars with more than 50% bbox overlap
                     span_text = ""
-                    for char in span["chars"]:
+                    chars = span["chars"]
+                    for i, char in enumerate(chars):
                         this_char = char["c"]
-                        if almost_in_bbox(char["bbox"], cell, portion=0.5):
+                        bbox = char["bbox"]
+                        # A low comma or decimal point may cross a row boundary.
+                        # Use its digits' vertical extent but keep its own column.
+                        if (
+                            this_char in (",", ".")
+                            and line["dir"] == (1, 0)
+                            and 0 < i < len(chars) - 1
+                            and chars[i - 1]["c"].isdecimal()
+                            and chars[i + 1]["c"].isdecimal()
+                        ):
+                            left = chars[i - 1]["bbox"]
+                            right = chars[i + 1]["bbox"]
+                            bbox = (
+                                bbox[0],
+                                min(left[1], right[1]),
+                                bbox[2],
+                                max(left[3], right[3]),
+                            )
+                        if almost_in_bbox(bbox, cell, portion=0.5):
                             span_text += this_char
                         elif this_char in WHITE_CHARS:
                             span_text += " "
