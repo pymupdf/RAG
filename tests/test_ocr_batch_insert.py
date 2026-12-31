@@ -76,10 +76,31 @@ def test_empty_mask_keeps_text_for_recognition():
         assert empty
 
 
-def test_empty_requires_one_near_white_color():
+def test_explicit_empty_threshold():
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2, 2), False)
     pix.clear_with(250)
     assert pixmap_is_empty(pix)
     assert not pixmap_is_empty(pix, threshold=251)
     pix.set_pixel(1, 1, (255, 255, 255))
     assert not pixmap_is_empty(pix)
+
+
+@pytest.mark.parametrize(
+    "color", [(0, 0, 0), (127, 127, 127), (15, 80, 210), (255, 255, 255)]
+)
+@pytest.mark.parametrize("change_last_pixel", [False, True])
+def test_only_exactly_uniform_images_skip_ocr(color, change_last_pixel):
+    with pymupdf.open() as doc:
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 400, 300), False)
+        pix.set_rect(pix.irect, color)
+        if change_last_pixel:
+            r, g, b = color
+            pix.set_pixel(399, 299, (r, g, b ^ 1))
+
+        page = doc.new_page(width=400, height=300)
+        page.insert_image(page.rect, pixmap=pix)
+        page.insert_text((10, 20), "Digital text")
+        calls = []
+        ocr.exec_ocr_full(page, lambda img: calls.append(img.shape) or [], dpi=72)
+        assert calls == ([(300, 400, 3)] if change_last_pixel else [])
+        assert page.get_text().strip() == "Digital text"

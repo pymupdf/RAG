@@ -28,14 +28,27 @@ def max_dpi_for_page(mediabox, max_pixels: int = 0) -> int:
     return int(dpi_est)
 
 
-def pixmap_is_empty(pix, threshold=250):
-    # Only a uniform, near-white page is empty. Avoid building a histogram
-    # for every scan or photograph when a single dark sample rules it out.
+def pixmap_is_empty(pix, threshold=0):
+    """Skip only solid colors. An explicit threshold limits this to light colors."""
     samples = np.frombuffer(pix.samples_mv, dtype=np.uint8)
-    return not samples.size or (int(samples.min()) >= threshold and pix.color_count() == 1)
+    if not samples.size:
+        return True
+    n = pix.n
+    if threshold and int(samples[:n].min()) < threshold:
+        return False
+
+    # Compare adjacent pixels in blocks to stop at the first difference
+    # without building a color histogram or a page-sized comparison array.
+    left, right = samples[:-n], samples[n:]
+    block = 256 * 1024
+    for start in range(0, left.size, block):
+        stop = start + block
+        if not np.array_equal(left[start:stop], right[start:stop]):
+            return False
+    return True
 
 
-def get_pixmap(displaylist, dpi=150, rects=None, empty_threshold=250):
+def get_pixmap(displaylist, dpi=150, rects=None, empty_threshold=0):
     """Make a pixmap from the page ignoring text in the rects."""
     mediabox = displaylist.rect
     # An empty list means there is no legible text to mask. In particular,
