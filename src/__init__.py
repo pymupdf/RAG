@@ -240,9 +240,7 @@ def to_markdown(*args, **kwargs):
         kwargs = dict(kwargs)
         kwargs.pop("table_output", None)
         if _use_layout:
-            # Preferred path: render HTML tables on the layout path, reusing the
-            # GNN layout. Keeps the layout path's text, reading order, and OCR --
-            # only the table rendering is swapped.
+            # Emit the provider's HTML while preserving layout order and OCR.
             return _layout_to_markdown(*args, render_html_tables=True, **kwargs)
         # No layout engine available: fall back to the rag path, which has its own
         # table_output="html" wiring. OCR is not available on this path.

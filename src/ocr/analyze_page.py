@@ -24,7 +24,7 @@ BLOCK_TEXT = mupdf.FZ_STEXT_BLOCK_TEXT
 BLOCK_IMAGE = mupdf.FZ_STEXT_BLOCK_IMAGE
 BLOCK_VECTOR = mupdf.FZ_STEXT_BLOCK_VECTOR
 # Thresholds
-BAD_CHAR_THRESHOLD = 0.10  # >=10% bad chars suggests OCR
+BAD_CHAR_THRESHOLD = 0.10  # Both character and span area ratios must exceed this.
 
 # Return 'needs_ocr' as True if probability is at least this (default 0.93):
 OCR_MODEL_THRESHOLD = int(os.getenv("PYMUPDF_OCR_MODEL_THRESHOLD", 93)) / 100
@@ -127,13 +127,41 @@ def bbox_is_empty(bbox) -> bool:
     return bbox[0] >= bbox[2] or bbox[1] >= bbox[3]
 
 
-def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None) -> dict:
+def selective_ocr_info(page, *, check_graphics=True):
+    """Return old OCR count, text-only status and whether text needs repair."""
+    # Keep images in the same extraction order before layout rendering.
+    # The parser does not need vectors or accurate glyph boxes for this scan.
+    flags = FLAGS if check_graphics else pymupdf.TEXT_PRESERVE_IMAGES
+    blocks = page.get_text("dict", flags=flags, clip=pymupdf.INFINITE_RECT())["blocks"]
+    page_rect = page.rect
+    only_text = True if check_graphics else None
+    for block in blocks:
+        kind = block["type"]
+        if kind == BLOCK_TEXT:
+            if any(
+                is_ocr_span(span) or REPLACEMENT_CHARACTER in span["text"]
+                for line in block["lines"] for span in line["spans"]
+            ):
+                # The area thresholds need the original accurate, clipped boxes.
+                info = analyze_page(page, blocks=blocks if check_graphics else None, classify=False)
+                only_text = not (info["img_area"] or info["vec_norects"])
+                return info["ocr_spans"], only_text, info["bad_text"]
+        elif only_text and (kind == BLOCK_IMAGE or (kind == BLOCK_VECTOR and not block["isrect"])):
+            bounds = intersect_rects(page_rect, block["bbox"])
+            if bounds.width and bounds.height:
+                only_text = False
+    return 0, only_text, False
+
+
+def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None, *,
+                 classify=True) -> dict:
     """Analyze the page for the OCR decision.
 
     Args:
         blocks: (dict) output of page.get_text("dict") if already available
         replace_ocr: (bool) if True, we should make a new OCR text layer
         stats: (dict) if given fill in execution information (debugging)
+        classify: set to False for content statistics without running the OCR classifier
     Returns:
         A dict with analysis results. The area-related float values are
         computed as fractions of the total covered area.
@@ -149,6 +177,7 @@ def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None) 
         "chars_total": int, count of visible characters
         "chars_bad": int, count of Replacement Unicode characters
         "bad_areas": float, fraction of text areas having bad characters
+        "bad_text": bool, whether both bad character thresholds are exceeded
         "ocr_spans": int, count: text spans with ignored text (render mode 3)
         "pixmap": Pixmap of page with all "good" text removed - for OCR use
         "needs_ocr": bool, final decision
@@ -210,7 +239,7 @@ def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None) 
                         continue
 
                     # bad character count
-                    bad_chars = sum(1 for c in text if c == REPLACEMENT_CHARACTER)
+                    bad_chars = text.count(REPLACEMENT_CHARACTER)
                     chars_bad += bad_chars
 
                     txt_rect = join_rects(txt_rect, sr)
@@ -257,6 +286,7 @@ def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None) 
             "chars_total": 0,
             "chars_bad": 0,
             "bad_areas": 0.0,
+            "bad_text": False,
             "ocr_spans": 0,
             "pixmap": None,
             "needs_ocr": False,
@@ -282,12 +312,21 @@ def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None) 
         "chars_total": chars_total,
         "chars_bad": chars_bad,
         "bad_areas": bad_areas / cover_area if cover_area else 0.0,
+        # Layout coverage can look correct even with a broken Unicode mapping.
+        "bad_text": bool(
+            chars_total
+            and txt_area
+            and chars_bad / chars_total > BAD_CHAR_THRESHOLD
+            and bad_areas / txt_area > BAD_CHAR_THRESHOLD
+        ),
         "ocr_spans": ocr_spans,
         "pixmap": None,
         "vec_norects": vec_norects,
     }
 
     # --- final OCR decision ---
+    if not classify:
+        return analysis
 
     if ocr_spans:
         # This page has previously been OCRed.
@@ -316,12 +355,7 @@ def analyze_page(page, blocks=None, replace_ocr=False, ocr_dpi=200, stats=None) 
 
     # 2. Bad character check
     # Too many bad characters result in early exit with OCR recommended.
-    if (
-        chars_total
-        and txt_area
-        and chars_bad / chars_total > BAD_CHAR_THRESHOLD
-        and bad_areas / txt_area > BAD_CHAR_THRESHOLD
-    ):
+    if analysis["bad_text"]:
         return {
             **analysis,
             "needs_ocr": True,

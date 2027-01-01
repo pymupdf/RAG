@@ -1,6 +1,7 @@
 import math
 import os
 
+import numpy as np
 import pymupdf
 from pymupdf import mupdf
 
@@ -27,31 +28,32 @@ def max_dpi_for_page(mediabox, max_pixels: int = 0) -> int:
     return int(dpi_est)
 
 
-def pixmap_is_empty(pix, threshold=250):
-    colors = pix.color_count(colors=True)  # dict: {b'\xRR\xGG\xBB': count}
-
-    # No colors ? completely empty (rare, but possible)
-    if not colors:
+def pixmap_is_empty(pix, threshold=0):
+    """Skip only solid colors. An explicit threshold limits this to light colors."""
+    samples = np.frombuffer(pix.samples_mv, dtype=np.uint8)
+    if not samples.size:
         return True
-
-    # Multiple colors ? content present
-    if len(colors) > 1:
+    n = pix.n
+    if threshold and int(samples[:n].min()) < threshold:
         return False
 
-    # Exactly one color ? check if it is (almost) white
-    ((rgb, count),) = colors.items()  # unpack single item
+    # Compare adjacent pixels in blocks to stop at the first difference
+    # without building a color histogram or a page-sized comparison array.
+    left, right = samples[:-n], samples[n:]
+    block = 256 * 1024
+    for start in range(0, left.size, block):
+        stop = start + block
+        if not np.array_equal(left[start:stop], right[start:stop]):
+            return False
+    return True
 
-    # Threshold due to JPEG artifacts
-    if min(rgb) >= threshold:
-        return True
 
-    return False
-
-
-def get_pixmap(displaylist, dpi=150, rects=None, empty_threshold=250):
+def get_pixmap(displaylist, dpi=150, rects=None, empty_threshold=0):
     """Make a pixmap from the page ignoring text in the rects."""
     mediabox = displaylist.rect
-    if not rects:
+    # An empty list means there is no legible text to mask. In particular,
+    # keep the glyphs visible when every span has a broken Unicode mapping.
+    if rects is None:
         rects = [mediabox]
     max_dpi = max_dpi_for_page(mediabox, max_pixels=MAX_PIXELS)
     if dpi > max_dpi:

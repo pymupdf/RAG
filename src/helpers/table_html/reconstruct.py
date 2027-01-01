@@ -3,8 +3,7 @@ from __future__ import annotations
 
 Builds the per-page table payload consumed by the markdown/JSON renderers
 (:func:`page_html_tables`) and a standalone page-to-HTML convenience
-(:func:`to_html`), both driven by ``page.find_tables(use_layout=True,
-union=True, refine=True)``.
+(:func:`to_html`). Layout providers can supply recognized tables directly.
 """
 import pymupdf
 from pymupdf4llm.helpers import utils
@@ -71,8 +70,7 @@ def to_html(pdf, page_index=0):
     try:
         page = doc[page_index]
         page.remove_rotation()
-        tf = page.find_tables(use_layout=True, union=True, refine=True)
-        tables = [tab.to_html() for tab in (getattr(tf, "tables", None) or [])]
+        tables = [item[1] for item in page_html_tables(page)]
     finally:
         if owns_doc:
             doc.close()
@@ -99,6 +97,9 @@ def page_html_tables(
     shared Page: core caches word/vector extraction as attributes on the given
     ``page``, so concurrent calls must each use their own ``pymupdf.Page``.
     """
+    if pymupdf._layout_enabled:
+        return pymupdf.layout.page_table_outputs(page)
+
     tf = page.find_tables(use_layout=True, union=True, refine=True)
     result = []
     for tab in (getattr(tf, "tables", None) or []):

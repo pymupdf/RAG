@@ -3,7 +3,7 @@ import sys
 
 import pipcl
 
-version = '2.3'
+version = '2.4'
 
 def build():
     return [

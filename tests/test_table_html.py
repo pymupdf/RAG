@@ -4,6 +4,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 import pymupdf
 import pymupdf4llm
 from pymupdf4llm.helpers import document_layout
@@ -13,12 +14,24 @@ from pymupdf4llm.helpers.table_html.reconstruct import to_html
 
 g_root = os.path.normpath(f"{__file__}/../..")
 TABLE_PDF = os.path.join(g_root, "tests", "test_sce_150_1.pdf")
-FIND_TABLES_SIG = inspect.signature(pymupdf.table.find_tables)
-FIND_TABLES_HAS_LAYOUT = "use_layout" in FIND_TABLES_SIG.parameters
 
 def test_to_html_is_live_only_public_api():
     signature = inspect.signature(to_html)
     assert list(signature.parameters) == ["pdf", "page_index"]
+
+def test_empty_provider_result_on_a_picture_page(monkeypatch):
+    monkeypatch.setattr(pymupdf, "_layout_enabled", True)
+    monkeypatch.setattr(pymupdf.layout, "page_table_outputs", lambda page: [])
+
+    def unexpected_find_tables(*args, **kwargs):
+        raise AssertionError("Empty provider output triggered geometric table detection")
+
+    monkeypatch.setattr(pymupdf.Page, "find_tables", unexpected_find_tables)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((20, 20, 200, 200))
+        page.layout_information = [{"class_name": "picture", "group_bbox": (20, 20, 200, 200)}]
+        assert page_html_tables(page) == []
 
 def test_reading_order_keeps_table_nested_in_picture():
     boxes = [
@@ -50,41 +63,16 @@ def test_reading_order_discards_table_nested_in_text_box():
     assert boxes[0] in ordered
     assert boxes[1] not in ordered
 
-def test_page_html_tables_uses_core_union_find_tables():
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_page_html_tables_uses_core_union_find_tables: Page.find_tables is too old")
-        return
-    original_find_tables = pymupdf.Page.find_tables
-    calls = []
+def test_page_html_tables_uses_provider_only(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("ViGraph tables must not trigger geometric detection")
 
-    def wrapped_find_tables(self, *args, **kwargs):
-        calls.append(kwargs.copy())
-        return original_find_tables(self, *args, **kwargs)
-
-    pymupdf.Page.find_tables = wrapped_find_tables
-    try:
-        doc = pymupdf.open(TABLE_PDF)
-        try:
-            tables = page_html_tables(doc[0])
-        finally:
-            doc.close()
-    finally:
-        pymupdf.Page.find_tables = original_find_tables
-
-    assert len(tables) == 2
-    # find_tables(union=True, refine=True) is called exactly once at the Page
-    # level; the line-based candidate pass runs via the module-level find_tables
-    # (not a Page.find_tables call), so it is not counted here.
-    assert len(calls) == 1
-    assert calls[0]["use_layout"] is True
-    assert calls[0]["union"] is True
-    assert calls[0]["refine"] is True
+    monkeypatch.setattr(pymupdf.Page, "find_tables", unexpected)
+    with pymupdf.open(TABLE_PDF) as doc:
+        assert len(page_html_tables(doc[0])) == 2
 
 
 def test_to_markdown_table_output_html_uses_layout_path():
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_to_markdown_table_output_html_uses_layout_path: Page.find_tables is too old")
-        return
     original_parse_document = document_layout.parse_document
     calls = []
 
@@ -110,9 +98,6 @@ def test_to_markdown_table_output_html_uses_layout_path():
 
 
 def test_to_json_table_output_html_uses_layout_path():
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_to_json_table_output_html_uses_layout_path: Page.find_tables is too old")
-        return
     original_parse_document = document_layout.parse_document
     calls = []
 
@@ -158,9 +143,6 @@ def test_layout_html_env_does_not_enable_table_html(monkeypatch):
 
 
 def test_table_html_parallel_smoke():
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_table_html_parallel_smoke: Page.find_tables is too old")
-        return
     expected = to_html(TABLE_PDF, 0)
 
     with ThreadPoolExecutor(max_workers=8) as executor:
@@ -176,9 +158,6 @@ def test_to_json_html_tables_match_to_markdown():
     """VALUE parity: every <table>...</table> emitted into html-mode markdown
     must be byte-identical to (and in the same order as) the html the
     same-mode JSON reports for its table boxes."""
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_to_json_html_tables_match_to_markdown: Page.find_tables is too old")
-        return
     md = pymupdf4llm.to_markdown(
         TABLE_PDF,
         pages=[0],
@@ -226,9 +205,6 @@ def _table_row_width(row_html):
 def test_to_json_html_mode_grid_fields_consistent():
     """row_count/col_count/cells/extract reported next to html must describe the
     SAME grid the html shows; markdown stays unset (html authoritative)."""
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_to_json_html_mode_grid_fields_consistent: Page.find_tables is too old")
-        return
     js = pymupdf4llm.to_json(
         TABLE_PDF,
         pages=[0],
@@ -269,18 +245,22 @@ def test_to_json_html_mode_grid_fields_consistent():
         assert tbl["markdown"] is None
 
 
-def test_table_output_html_no_layout_falls_back_to_rag_path(monkeypatch):
-    """When the layout engine is unavailable, table_output="html" must still
-    work end-to-end by falling back to the legacy pymupdf_rag path (which has
-    its own independent table_output="html" wiring)."""
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_table_output_html_no_layout_falls_back_to_rag_path: Page.find_tables is too old")
-        return
-    monkeypatch.setattr(pymupdf4llm, "_use_layout", False)
+def test_table_output_html_no_layout_falls_back_to_rag_path():
+    """Exercise the legacy table finder with Layout disabled in both packages."""
+    previous = pymupdf4llm._use_layout
+    try:
+        pymupdf4llm.use_layout(False)
+        with _build_body_table_body_doc() as doc:
+            md = pymupdf4llm.to_markdown(doc, table_output="html")
+    finally:
+        pymupdf4llm.use_layout(previous)
 
-    md = pymupdf4llm.to_markdown(TABLE_PDF, table_output="html")
-
-    assert "<table" in md
+    before, table = md.split("<table")
+    table, after = table.split("</table>")
+    assert before.count("ALPHAMARK") == after.count("OMEGAMARK") == 1
+    for row in range(4):
+        for col in range(3):
+            assert table.count(f"R{row}C{col}") == 1
 
 
 def _build_body_table_body_doc():
@@ -351,9 +331,6 @@ def test_force_text_does_not_duplicate_table_text_in_picture_box():
     re-emit the nested table's cell text a second time, but it must still
     keep unrelated text (e.g. a caption) that get_raw_lines' line-joining
     merges onto the same reconstructed line as a table cell's text."""
-    if not FIND_TABLES_HAS_LAYOUT:
-        print("Skipping test_force_text_does_not_duplicate_table_text_in_picture_box: Page.find_tables is too old")
-        return
 
     doc = pymupdf.open()
     page = doc.new_page(width=400, height=400)
@@ -383,10 +360,18 @@ def test_force_text_does_not_duplicate_table_text_in_picture_box():
     # find_reading_order directly. get_layout_locked is stubbed so this does
     # not depend on the real GNN classifying a synthetic page as "picture".
     picture_bbox = [10.0, 40.0, 360.0, 260.0]
+    # Supply the nested table explicitly so this text-deduplication test
+    # exercises a recognized table inside a picture.
+    cell_text = [["CELLZERO", "CELLONE"], ["CELLTWO", "CELLTHREE"]]
+    rows = ["<tr>" + "".join(f"<td>{text}</td>" for text in row) + "</tr>" for row in cell_text]
+    table_output = (table_rect, "<table>" + "".join(rows) + "</table>", 2, 2,
+                    [[list(cell) for cell in row] for row in cells], cell_text)
 
     def fake_get_layout_locked(page, **kwargs):
         page.layout_information = [
-            {"class_name": "picture", "group_bbox": picture_bbox, "table_grid": None}
+            {"class_name": "picture", "group_bbox": picture_bbox, "table_grid": None},
+            {"class_name": "table", "group_bbox": list(table_rect),
+             "table_grid": None, "table_output": table_output},
         ]
 
     original_get_layout_locked = document_layout.get_layout_locked

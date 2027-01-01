@@ -6,7 +6,7 @@ from .exec_ocr_interface import ocr_text
 TESSDATA = pymupdf.get_tessdata()
 if TESSDATA is None:
     pymupdf.message(
-        "Warning: Tesseract OCR is not available. No OCR text will be extracted."
+        "The Tesseract OCR callback requires Tesseract language data."
     )
 
 REPLACEMENT_UNICODE = chr(0xFFFD)  # Unicode Replacement Character
@@ -15,8 +15,7 @@ REPLACEMENT_UNICODE = chr(0xFFFD)  # Unicode Replacement Character
 def exec_ocr(page, dpi=150, pixmap=None, language="eng", keep_ocr_text=False):
     """This callback function performs OCR on the given page.
 
-    It uses RapidOCR for text region detection and Tesseract OCR for text
-    recognition in each identified region (boundary box).
+    It runs Tesseract on the page image after excluding legible text.
 
     If a Pixmap is provided, the DPI parameter is ignored. Otherwise, an RGB
     Pixmap is created from the page at the specified DPI.
@@ -62,9 +61,7 @@ def exec_ocr(page, dpi=150, pixmap=None, language="eng", keep_ocr_text=False):
             text=pymupdf.PDF_REDACT_TEXT_REMOVE,
         )
     # Make a Pixmap without "good" text
-    pixmap, empty = get_culled_pixmap.get_pixmap(
-        displaylist, dpi=dpi, rects=spans, empty_threshold=250
-    )
+    pixmap, empty = get_culled_pixmap.get_pixmap(displaylist, dpi=dpi, rects=spans)
     if empty:
         return  # Nothing to OCR: page is empty after removing good text
 

@@ -7,5 +7,33 @@ pymupdf4llm-1.x.]
 
 To install pymupdf please do `pip install pymupdf`.
 
-Currently the command `pip install pympdf4llm` will also install pymupdf,
+Installing full PyMuPDF automatically installs MuInfer and MuOCR.
+With Layout enabled, ViGraph identifies pages that need OCR and
+`pymupdf4llm.to_markdown("scan.pdf")` uses MuOCR to read them.
+Use `use_ocr=False` to disable it or pass a custom `ocr_function`.
+Automatic and forced layout OCR and batch conversion work without
+ONNX Runtime or OpenCV on the native build.
+
+For the original ONNX classifier in `pymupdf4llm.helpers.utils.analyze_page`,
+run `python -m pip install "pymupdf[ort]"` or `python -m pip install "pymupdf4llm[ort]"`.
+The model is bundled. Its runtime loads only when classification is needed.
+Use `analyze_page(page, classify=False)` for statistics alone.
+
+The built-in reader always uses its bundled dictionary. Setting
+`ocr_language` leaves that dictionary unchanged. When the reader runs
+with a non-default language, the parser reports this once per document.
+For language selection, supply an OCR callback. It receives the original
+`ocr_language` string as `language`. For example, with English and Korean
+Tesseract data installed, use
+
+```python
+import pymupdf4llm
+from pymupdf4llm.ocr import tesseract_api
+
+text = pymupdf4llm.to_markdown(
+    "scan.pdf", ocr_function=tesseract_api.exec_ocr, ocr_language="eng+kor"
+)
+```
+
+Currently the command `pip install pymupdf4llm` will also install pymupdf,
 but this is deprecated and will be disabled at some point in the future.

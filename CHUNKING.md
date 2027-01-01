@@ -100,7 +100,7 @@ Passed to `parse_document()` internally.
 | `ocr_dpi` | `150` | OCR DPI |
 | `use_ocr` | (select) | OCR mode |
 | `force_ocr` | `False` | Force OCR on all pages |
-| `ocr_language` | `"eng"` | OCR language |
+| `ocr_language` | `"eng"` | Passed to the OCR callback as `language`. MuOCR always uses its bundled dictionary. |
 | `table_output` | `"markdown"` | `"html"` opts into the engine HTML table model (like `to_markdown`); needs a PyMuPDF with the layout-union table model, degrades to markdown tables with a warning otherwise. Changes `TableChunk` content (see Views) and re-splits boxes (see IDs) |
 | `edge_threshold` | `None` | Layout GNN edge-probability cut for box grouping (engine default 0.55; lower merges more, higher fragments more) |
 | `show_progress` | `False` | Show progress bar |
