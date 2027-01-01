@@ -20,11 +20,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ArtifexSoftware/pymupdf_layout
-          ref: ${{ github.event.pull_request.number == 540 && 'refs/pull/16/head' || 'main' }}
-          path: pymupdf_layout
           persist-credentials: false
-      - uses: ./pymupdf_layout/.github/actions/review
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          suite: pymupdf4llm
-          linked: ${{ github.event.pull_request.number == 540 }}
+          python-version: '3.12'
+      - name: Get Aptest
+        run: git clone --depth 1 https://github.com/ArtifexSoftware/aptest.git
+      - name: Install Rust for MuInfer
+        run: rustup toolchain install 1.100.1 --profile minimal
+      # Only this PR needs the unmerged companion branches.
+      - name: Build and test with Aptest
+        shell: bash
+        env:
+          PYMUPDF_SOURCE: ${{ github.event.pull_request.number == 540 && 'git:-b feature/vigraph-24 https://github.com/pymupdf/PyMuPDF.git' || 'git:' }}
+          LAYOUT_SOURCE: ${{ github.event.pull_request.number == 540 && 'git:-b feature/vigraph-24' || 'git:' }}
+          RUSTUP_TOOLCHAIN: 1.100.1
+          PYMUPDF_SETUP_MUPDF_BUILD: git:--branch master
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=11.0
+            export _PYTHON_HOST_PLATFORM="macosx-11.0-$(uname -m)"
+          fi
+          python aptest/aptest.py \
+            -p "$PYMUPDF_SOURCE" \
+            --layout "$LAYOUT_SOURCE" --4llm . \
+            --muinfer git: --muocr git: build test -t 4llm

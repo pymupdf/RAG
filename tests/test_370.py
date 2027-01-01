@@ -1,4 +1,3 @@
-import difflib
 import os
 
 import pymupdf4llm
@@ -52,7 +51,8 @@ def _check_vigraph(expected, actual):
 def test_footer_requires_matching_pages_on_both_sides(monkeypatch):
     from pymupdf4llm.helpers import document_layout as dl
 
-    monkeypatch.setattr(pymupdf.layout, "page_table_data", object(), raising=False)
+    # Rendering a parsed document never needs to query a table provider.
+    monkeypatch.setattr(pymupdf, "layout", None)
     monkeypatch.setattr(dl, "text_to_md", lambda lines, **kw: lines[0]["spans"][0]["text"])
     monkeypatch.setattr(dl, "text_to_text", lambda lines, **kw: lines[0]["spans"][0]["text"])
 
@@ -107,18 +107,4 @@ def test_370():
     with open(path_actual, 'w', encoding='utf8') as f:
         f.write(actual)
 
-    if getattr(pymupdf, "_layout_enabled", False) and hasattr(pymupdf.layout, "page_table_data"):
-        _check_vigraph(expected, actual)
-        return
-
-    lines = difflib.unified_diff(
-            expected.split('\n'),
-            actual.split('\n'),
-            lineterm='',
-            )
-    
-    for line in lines:
-        print(f'test_370():    {line.encode()}', flush=1)
-    
-    print(f'test_370(): {actual==expected=}', flush=1)
-    assert actual == expected
+    _check_vigraph(expected, actual)

@@ -97,9 +97,8 @@ def page_html_tables(
     shared Page: core caches word/vector extraction as attributes on the given
     ``page``, so concurrent calls must each use their own ``pymupdf.Page``.
     """
-    provider = getattr(pymupdf.layout, "page_table_outputs", None) if pymupdf._layout_enabled else None
-    if provider is not None:
-        return provider(page)
+    if pymupdf._layout_enabled:
+        return pymupdf.layout.page_table_outputs(page)
 
     tf = page.find_tables(use_layout=True, union=True, refine=True)
     result = []

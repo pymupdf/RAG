@@ -111,15 +111,7 @@ def get_table_details(tab_dict, table_blocks):
         return TableDetails(bbox, output.row_count, output.col_count,
                             output.cell_boxes(), output.extract(), output.to_markdown())
     _, _, rows, cols, boxes, texts = output
-    render = getattr(getattr(pymupdf, "table", None), "_layout_table_markdown", None)
-    if render is not None:
-        markdown = render(texts, tab_dict.get("table_cells") or ())
-    else:
-        # Older cores have no renderer for model cell metadata.
-        markdown = utils.table_to_markdown([
-            [(v or "").replace("|", r"\|").replace("\n", "<br>") for v in row]
-            for row in texts
-        ])
+    markdown = pymupdf.table._layout_table_markdown(texts, tab_dict.get("table_cells") or ())
     return TableDetails(bbox, rows, cols, boxes, texts, markdown)
 
 
@@ -227,7 +219,6 @@ def make_page_chunk(doc, page, text, string_lengths) -> Dict:
 
     chunk["toc_items"] = page_tocs
     page_boxes = []
-    vigraph = hasattr(getattr(pymupdf, "layout", None), "get_runtime")
     for i in range(len(page.boxes)):
         b = page.boxes[i]
         start = string_lengths[i - 1] if i > 0 else 0
@@ -236,7 +227,7 @@ def make_page_chunk(doc, page, text, string_lengths) -> Dict:
             {
                 "index": i,
                 "class": b.boxclass,
-                "bbox": _chunk_bbox(b, vigraph and stop > start),
+                "bbox": _chunk_bbox(b, stop > start),
                 "pos": (start, stop),
             }
         )
@@ -1264,7 +1255,7 @@ class PageLayout:
 
 def _repeated_footer_ids(pages):
     """Find a missed footer between two identical, classified footers."""
-    if len(pages) < 3 or not hasattr(getattr(pymupdf, "layout", None), "page_table_data"):
+    if len(pages) < 3:
         return set()
 
     # Page-local predictions can disagree on one copy of a running footer.
@@ -1563,11 +1554,9 @@ class ParsedDocument:
 def select_ocr_function():
     """Prefer the Layout reader, then check for external OCR plugins."""
     if pymupdf._layout_enabled:
-        default = getattr(pymupdf.layout, "default_ocr", None)
-        if default is not None:
-            reader = default()
-            if reader is not None:
-                return reader
+        reader = pymupdf.layout.default_ocr()
+        if reader is not None:
+            return reader
 
     from pymupdf4llm.ocr.detect_rapidocr import detect_rapidocr_backend
 
@@ -1649,7 +1638,7 @@ def make_ocr_decision(page, use_ocr, layout_options=None, *, check_graphics=True
 
     prepare = None
     if use_ocr in (OCRMode.SELECT_KEEP_OLD, OCRMode.SELECT_DROP_OLD) and pymupdf._layout_enabled:
-        prepare = getattr(pymupdf.layout, "prepare_ocr", None)
+        prepare = pymupdf.layout.prepare_ocr
     if prepare is not None:
         ocr_spans, only_text, needs_ocr = selective_ocr_info(page, check_graphics=check_graphics)
     else:
@@ -1840,7 +1829,8 @@ def parse_document(
 
     report_builtin_ocr = (
         callable(ocr_function)
-        and ocr_function is getattr(getattr(pymupdf, "layout", None), "ocr_page", None)
+        and pymupdf._layout_enabled
+        and ocr_function is pymupdf.layout.ocr_page
     )
     for pno in page_filter:
         page = mydoc.load_page(pno)
@@ -1882,8 +1872,7 @@ def parse_document(
             blocks = _visible_blocks(blocks, hidden_boxes)
 
         # Execute the Layout module AFTER any OCR.
-        if (not render_html_tables and pymupdf._layout_enabled
-                and getattr(pymupdf.layout, "supports_cell_styles", False)):
+        if not render_html_tables and pymupdf._layout_enabled:
             # Reuse this page's styled spans for Markdown cells. HTML keeps
             # the model's native table formatting.
             layout_kwargs["table_style_blocks"] = blocks
@@ -1898,7 +1887,7 @@ def parse_document(
             try:
                 from pymupdf4llm.helpers.table_html import page_html_tables
 
-                if hidden_boxes and not hasattr(pymupdf.layout, "page_table_outputs"):
+                if hidden_boxes and not pymupdf._layout_enabled:
                     # Only legacy grids read the original PDF again.
                     table_blocks = _table_text_blocks(textpage, ignore_hidden=True)
                     page_html_tables_list = list(

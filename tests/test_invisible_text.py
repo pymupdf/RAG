@@ -49,9 +49,8 @@ def test_forward_policy_only_when_supplied(monkeypatch):
             options = {} if mode is None else {"invisible_text": mode}
             pymupdf4llm.to_markdown(doc, use_ocr=False, **options)
             request = calls.pop()
-            if getattr(pymupdf.layout, "supports_cell_styles", False):
-                blocks = request.pop("table_style_blocks")
-                assert blocks[0]["lines"][0]["spans"][0]["text"] == "Visible text"
+            blocks = request.pop("table_style_blocks")
+            assert blocks[0]["lines"][0]["spans"][0]["text"] == "Visible text"
             assert request == {"return_raw": True, **options}
             pymupdf4llm.to_markdown(doc, use_ocr=False, table_output="html", **options)
             assert calls.pop() == {"return_raw": True, **options}

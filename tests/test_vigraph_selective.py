@@ -10,7 +10,7 @@ def test_bundled_reader_precedes_external_discovery(monkeypatch):
 
     local = object()
     monkeypatch.setattr(pymupdf, "_layout_enabled", True)
-    monkeypatch.setattr(pymupdf.layout, "default_ocr", lambda: local, raising=False)
+    monkeypatch.setattr(pymupdf.layout, "default_ocr", lambda: local)
     monkeypatch.setattr("pymupdf4llm.ocr.detect_rapidocr.detect_rapidocr_backend", unexpected)
     assert document_layout.select_ocr_function() is local
 
@@ -36,8 +36,8 @@ def test_ocr_notices(monkeypatch, language, reader, notices):
         calls.append(("custom", kwargs["language"]))
 
     monkeypatch.setattr(pymupdf, "message", messages.append)
-    monkeypatch.setattr(pymupdf.layout, "ocr_page", builtin, raising=False)
-    monkeypatch.setattr(pymupdf.layout, "default_ocr", lambda: builtin, raising=False)
+    monkeypatch.setattr(pymupdf.layout, "ocr_page", builtin)
+    monkeypatch.setattr(pymupdf.layout, "default_ocr", lambda: builtin)
     with pymupdf.open() as doc:
         for _ in range(2):
             page = doc.new_page()

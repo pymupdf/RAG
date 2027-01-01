@@ -1,5 +1,3 @@
-from types import SimpleNamespace
-
 import pymupdf
 import pytest
 
@@ -26,19 +24,17 @@ def test_chunk_bounds_use_assigned_lines_only(monkeypatch):
     assert 50 < expected[1] < expected[3] < 120
 
     for render in (doc.to_markdown, doc.to_text):
-        monkeypatch.setattr(pymupdf, "layout", None, raising=False)
-        original, = render(page_chunks=True)
-        assert original["page_boxes"][0]["bbox"] == (10, 50, 200, 120)
-        original["page_boxes"][0]["bbox"] = expected
         before = doc.to_json()
-        monkeypatch.setattr(pymupdf, "layout", SimpleNamespace(get_runtime=None))
-        assert render(page_chunks=True) == [original]
-        assert render() == original["text"]
+        chunk, = render(page_chunks=True)
+        assert chunk["page_boxes"][0]["bbox"] == expected
+        # Rendering already parsed lines never needs to query the runtime.
+        monkeypatch.setattr(pymupdf, "layout", None)
+        assert render(page_chunks=True) == [chunk]
+        assert render() == chunk["text"]
         assert doc.to_json() == before
 
 
-def test_chunk_bounds_preserve_types_offsets_and_clip(monkeypatch):
-    monkeypatch.setattr(pymupdf, "layout", SimpleNamespace(get_runtime=None), raising=False)
+def test_chunk_bounds_preserve_types_offsets_and_clip():
     classes = ("title", "table", "formula", "picture", "unknown", "page-footer")
     lines = [{"bbox": (0, 45, 120, 55)}, {"bbox": (30, 5, 80, 24)}]
     doc = document(*(dl.LayoutBox(10, 10, 100, 60, kind, textlines=lines)

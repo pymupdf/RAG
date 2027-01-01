@@ -4,13 +4,12 @@ import json
 from types import SimpleNamespace
 
 import pymupdf
-import pytest
+from pymupdf import _table_data as table
 
 from pymupdf4llm.helpers.document_layout import get_table_details
 
 
 def test_pipe_table_uses_no_html_or_pdf(monkeypatch):
-    table = pytest.importorskip("pymupdf._table_data")
     data = table.TableData((0, 0, 70, 25), (
         table.TableCell(0, 0, "Item", column_header=True),
         table.TableCell(1, 0, "X|Y", (2, 5, 20, 18),
@@ -26,8 +25,6 @@ def test_pipe_table_uses_no_html_or_pdf(monkeypatch):
 
 
 def test_six_item_provider_keeps_legacy_markdown_styles():
-    if not hasattr(pymupdf.table, "_layout_table_markdown"):
-        pytest.skip("requires provider-aware core")
     bbox = (0, 0, 30, 20)
     legacy = (bbox, "<table/>", 1, 1, [[bbox]], [["1"]])
     cell = SimpleNamespace(row=0, col=0, row_span=1, col_span=1, column_header=False,

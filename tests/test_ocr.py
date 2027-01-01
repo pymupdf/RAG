@@ -30,7 +30,7 @@ def test_ocr_1():
     if reader is not None:
         assert md.strip()
         assert REPLACEMENT_UNICODE not in md
-        if pymupdf._layout_enabled and reader is getattr(pymupdf.layout, "ocr_page", None):
+        if pymupdf._layout_enabled and reader is pymupdf.layout.ocr_page:
             assert "brute" in md.lower()
     else:
         assert REPLACEMENT_UNICODE in md

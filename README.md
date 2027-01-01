@@ -19,11 +19,6 @@ run `python -m pip install "pymupdf[ort]"` or `python -m pip install "pymupdf4ll
 The model is bundled. Its runtime loads only when classification is needed.
 Use `analyze_page(page, classify=False)` for statistics alone.
 
-To exercise the optional RapidOCR integration, install RapidOCR 3.x with
-its dependencies in a separate test environment and set
-`PYMUPDF4LLM_TEST_RAPIDOCR_DOWNLOAD=1` before running the language tests.
-The opt-in test downloads the Korean recognition model.
-
 The built-in reader always uses its bundled dictionary. Setting
 `ocr_language` leaves that dictionary unchanged. When the reader runs
 with a non-default language, the parser reports this once per document.
